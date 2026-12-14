@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""native/platform/debug_enemies.h (Esc > Debug > Enemy) from tools/data/enemy_packs.txt: each enemy
+"""native/platform/debug_enemies.h (Esc > Advanced > Spawn enemy) from tools/data/enemy_packs.txt: each enemy
 profile with the areas whose packs hold its model. Left out: the profiles in
 tools/data/enemy_skip.txt ("name reason"), which crashed when spawned in a test, and those no
 single area loads."""

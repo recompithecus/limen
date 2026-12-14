@@ -490,7 +490,7 @@ static const char *BLIT_VS =
     "uniform vec4 rect; out vec2 uv;\n"
     "void main(){ vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1); uv = p;\n"
     "  gl_Position = vec4(rect.xy + p * rect.zw, 0, 1); }\n";
-/* Picture adjustment (layout.cfg brightness / contrast, Esc > Video): pic = (brightness - 1, contrast - 1,
+/* Picture adjustment (layout.cfg brightness / contrast, Esc > Display): pic = (brightness - 1, contrast - 1,
  * colour-vision mode), so an unset uniform (0, 0, 0) changes nothing (selector.c and the DRM lease share
  * BLIT_FS without it). The colour-vision correction (layout.cfg color_vision, qol.h) runs after it. */
 #define PIC_GLSL "uniform vec3 pic;\n" QOL_CVD_GLSL \
@@ -1348,7 +1348,7 @@ static void plat_place_bottom(void) {
     SDL_SetWindowPosition(win_bottom, x, y);
 }
 
-/* Swap intervals (layout.cfg vsync, Esc > Video > VSync; --no-vsync turns it off for the run): only one
+/* Swap intervals (layout.cfg vsync, Esc > Display > VSync; --no-vsync turns it off for the run): only one
  * window waits for vsync (the top one, or the bottom one while the top is hidden); the other presents
  * immediately (interval 0), so two swaps per frame never wait twice.
  *   off   interval 0: the 60 Hz software pacer alone (plat_end_frame, pace_to)
@@ -1595,7 +1595,7 @@ static void plat_layout_changed(void) {
     if (layout_save(&g_layout_cfg, NULL)) fprintf(stderr, "layout: cannot save %s\n", layout_default_path());
 }
 
-/* single-screen mode (layout.cfg single_screen, F9, Esc menu > Video): one screen at a time, the
+/* single-screen mode (layout.cfg single_screen, F9, Esc menu > Screens): one screen at a time, the
  * top one; the SCREEN binding (Tab / right-stick click) brings the bottom one up in its place and
  * back. Touch follows the screen that is shown (layout_hit). */
 /* At the title or the file select: no player, or the title's hidden player, which the game parks at
@@ -1700,7 +1700,7 @@ static __attribute__((noinline)) void title_composite(const Layout *l) {
  * is not shown. Each slot (the round X and Y slots, the B sword) is drawn as a round icon cut out of
  * the bottom screen's target, with its small button-letter badge, in a row in the bottom-right
  * corner of the top screen, left of the game's A-button prompt ("Pick up", "Throw", ...); the
- * wood around the slots is left out (layout.cfg ss_items, Esc > Video > Items shown). Hidden while a
+ * wood around the slots is left out (layout.cfg ss_items, Esc > Screens > Corner X/Y/B HUD items). Hidden while a
  * game text box (talk, sign, item get) covers that corner (sdk/lyt.c albw_ui_corner_frame).
  * Slot positions on the bottom screen (3DS pixels, y down) from the game's own screen. A slot is
  * drawn only while it holds an item (its inside is not one flat colour and not dimmed by a
@@ -1987,7 +1987,7 @@ static void plat_single_screen_set(int on) {
     plat_layout_changed();
     fprintf(stderr, "layout: single-screen mode %s\n", on ? "on (Tab / right-stick click: other screen)" : "off");
 }
-/* widescreen (layout.cfg widescreen, F10, Esc menu > Video): a 16:9 top screen. The renderer
+/* widescreen (layout.cfg widescreen, F10, Esc menu > Display): a 16:9 top screen. The renderer
  * draws the top screen LAYOUT_WIDE_TOP_W wide and the game widens its projections to match
  * (render.c albw_ws_factor): more of the world at the sides, nothing stretched. */
 static int g_ws_pending;   /* 1 off, 2 on: applied between frames (plat_frame_end_hook) */
@@ -2502,7 +2502,7 @@ static uint32_t scripted_keys(void) {
  *   touch X Y [N]   touch the bottom screen at (X, Y) (0..319, 0..239) for N frames (default 6), then
  *                   1 frame off
  *   save S | load S save state slot S
- *   zoom P          Esc > Video > Zoom at P percent (100 = off; 200: native/NEIGHBOUR_TERRAIN.md)
+ *   zoom P          Esc > Display > Camera zoom out at P percent (100 = off; 200: native/NEIGHBOUR_TERRAIN.md)
  *   log             print Link's position
  *   quit            leave the game
  * Link's position: the object of the player update 001EA96C (albw_dbg_player), +0x30 x / y / z
@@ -2622,7 +2622,7 @@ static uint32_t route_step(int *pad_x, int *pad_y) {
         sscanf(rest, " %63[^; ]", nm);
         route_saveset(nm);
         done = 1;
-    } else if (!strcmp(op, "zoom")) {   /* zoom <percent>: Esc > Video > Zoom (100 = off) */
+    } else if (!strcmp(op, "zoom")) {   /* zoom <percent>: Esc > Display > Camera zoom out (100 = off) */
         plat_zoom_set(atoi(rest));
         fprintf(stderr, "route: %s at f=%ld\n", step, g_plat_frames);
         done = 1;

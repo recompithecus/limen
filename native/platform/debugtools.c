@@ -1,4 +1,4 @@
-/* Debug tools (#included by platform.c): warp to a room and spawn an enemy, used by the Esc > Debug
+/* Debug tools (#included by platform.c): warp to a room and spawn an enemy, used by Esc > Advanced
  * menu (menu.c) and by the ALBW_ROUTE steps `scene` / `spawn`. These are the port's own tools; the
  * retail game has no debug menu.
  *

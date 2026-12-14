@@ -5,7 +5,7 @@
  * below. Landscape: both screens in the middle, the controls in the side bars (left: circle pad, L,
  * Select; right: A B X Y, R, Start). Every finger is tracked on its own, so the circle pad can be held
  * while a button or the touch screen is pressed. A finger that lands on the bottom screen is the
- * stylus (SDL's touch-to-mouse emulation is off). layout.cfg touch_controls (Esc > Video > Touch controls:
+ * stylus (SDL's touch-to-mouse emulation is off). layout.cfg touch_controls (Esc > Screens > On-screen controls:
  * on / off / auto = hidden while a controller is connected; GitHub issues 23, 25); ALBW_VPAD=0 hides them
  * always. Hidden, the bottom screen still takes the finger as the stylus and Back opens the menu. */
 
