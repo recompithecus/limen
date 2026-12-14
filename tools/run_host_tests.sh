@@ -722,6 +722,22 @@ suite_runtime_ss_compile() {
                   -msse2 -mfpmath=sse -ffp-contract=off -Inative/include)
         clang "${cf[@]}" -Werror -c native/runtime/ss_convert.c -o "$TMP/ss_convert_$m.o" || return 1
         clang "${cf[@]}" -c native/runtime/savestate.c -o "$TMP/savestate_$m.o" || return 1
+        # state byte streams: a huge section length cannot wrap the bounds checks (GitHub #119)
+        mkdir -p "$TMP/ssbuf" || return 1
+        sed -n '/ALBW_SSBUF_BLOCK_BEGIN/,/ALBW_SSBUF_BLOCK_END/p' native/runtime/pmem.c > "$TMP/ssbuf/ssbuf_block.inc" || return 1
+        grep -q 'const void \*ss_get_section' "$TMP/ssbuf/ssbuf_block.inc" || return 1
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/runtime/test/ssbuf_test.c -o "$TMP/ssbuf_test_$m" || return 1
+        "$TMP/ssbuf_test_$m" || return 1
+        # the LSID section check (sdk/light.c), run before the game state is replaced (GitHub #119)
+        { echo '#include <stdlib.h>'
+          sed -n '/ALBW_LIGHT_SIDE_BEGIN/,/ALBW_LIGHT_SIDE_END/p' native/sdk/light.c
+          sed -n '/ALBW_LIGHT_SSCHECK_BEGIN/,/ALBW_LIGHT_SSCHECK_END/p' native/sdk/light.c; } > "$TMP/ssbuf/light_ss_block.inc" || return 1
+        grep -q 'int light_ss_check' "$TMP/ssbuf/light_ss_block.inc" || return 1
+        clang "${cf[@]}" -Werror -I"$TMP/ssbuf" native/sdk/test/light_ss_check_test.c -o "$TMP/light_ss_check_test_$m" || return 1
+        "$TMP/light_ss_check_test_$m" || return 1
+        # savestate.c refuses a damaged renderer section before the write-back (GitHub #119)
+        awk '/render_pool_check\(pool, pn\)/ { c = NR } /2\. write back/ { w = NR } END { exit !(c && w && c < w) }' \
+            native/runtime/savestate.c || { echo "savestate.c: renderer section checks must run before the write-back" >&2; return 1; }
         clang "${cf[@]}" -Werror native/runtime/test/ss_romfs_test.c -o "$TMP/ss_romfs_test_$m" || return 1
         "$TMP/ss_romfs_test_$m" || return 1
         # --defsym aliases take their function's size, not the padding span (GitHub #79); a

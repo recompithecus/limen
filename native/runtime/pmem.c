@@ -233,11 +233,18 @@ void pmem_arena_restore(const void *bytes, size_t n) {
 }
 
 /* ------------------------------------------------------------------ byte streams for states */
+/* ALBW_SSBUF_BLOCK_BEGIN (native/runtime/test/ssbuf_test.c compiles this block on its own)
+ * Bounds are checked as `n > b->n - b->rd` (rd <= n always holds), never as `b->rd + n > b->n`: with
+ * a huge length from a damaged state that sum wraps size_t on 32-bit and the check passes (GitHub #119). */
 void ss_put(SsBuf *b, const void *p, size_t n) {
     if (b->err) return;
+    if (n > SIZE_MAX - b->n) { b->err = 1; return; }
     if (b->n + n > b->cap) {
         size_t c = b->cap ? b->cap : 1 << 20;
-        while (c < b->n + n) c *= 2;
+        while (c < b->n + n) {
+            if (c > SIZE_MAX / 2) { c = b->n + n; break; }
+            c *= 2;
+        }
         uint8_t *q = realloc(b->p, c);
         if (!q) { b->err = 1; return; }
         b->p = q;
@@ -247,13 +254,13 @@ void ss_put(SsBuf *b, const void *p, size_t n) {
     b->n += n;
 }
 int ss_get(SsBuf *b, void *p, size_t n) {
-    if (b->err || b->rd + n > b->n) { b->err = 1; if (p && n) memset(p, 0, n); return -1; }
+    if (b->err || n > b->n - b->rd) { b->err = 1; if (p && n) memset(p, 0, n); return -1; }
     if (n) memcpy(p, b->p + b->rd, n);
     b->rd += n;
     return 0;
 }
 const void *ss_peek(SsBuf *b, size_t n) {   /* the next n bytes in place (advances) */
-    if (b->err || b->rd + n > b->n) { b->err = 1; return NULL; }
+    if (b->err || n > b->n - b->rd) { b->err = 1; return NULL; }
     const void *p = b->p + b->rd;
     b->rd += n;
 #if defined(__arm__)
@@ -290,3 +297,4 @@ const void *ss_get_section(SsBuf *b, uint32_t tag, size_t *n) {
     *n = len;
     return ss_peek(b, len);
 }
+/* ALBW_SSBUF_BLOCK_END */

@@ -5535,13 +5535,32 @@ size_t render_pool_export(void **out) {
     return b ? n : 0;
 }
 
+/* is `in` a well-formed POOL section? Reads only (savestate.c checks every renderer section before the game
+ * state is replaced, GitHub #119). Lengths are compared with the bytes left, never by forming q + len. */
+int render_pool_check(const void *in, size_t n) {
+    const uint8_t *b = in;
+    uint32_t np;
+    if (!b || n < 8 || memcmp(b, "POOL", 4)) return -1;
+    memcpy(&np, b + 4, 4);
+    if (np > POOL_MAX) return -1;
+    size_t at = 8;
+    for (uint32_t s = 0; s < np; s++) {
+        uint16_t len;
+        if (n - at < 4) return -1;
+        memcpy(&len, b + at + 2, 2);
+        at += 4;
+        if (len > sizeof(ROp) || n - at < len) return -1;
+        at += len;
+    }
+    return 0;
+}
+
 int render_pool_import(const void *in, size_t n) {
     const uint8_t *q = in, *end = q + n;
     uint32_t np;
-    if (n < 8 || memcmp(q, "POOL", 4)) return -1;
+    if (render_pool_check(in, n)) return -1;
     memcpy(&np, q + 4, 4);
     q += 8;
-    if (np > POOL_MAX) return -1;
     lock();
     if (np > g_cappool) { g_cappool = np; g_pool = xrealloc(g_pool, g_cappool * sizeof *g_pool); }
     g_npool = np;
