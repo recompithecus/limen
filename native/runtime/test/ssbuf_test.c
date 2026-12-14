@@ -70,14 +70,6 @@ int main(void) {
         CHECK(ss_peek(&b, 1) == NULL && b.err);
         free(b.p);
     }
-    /* ss_put: a length that would wrap n is refused instead of corrupting the buffer */
-    {
-        SsBuf b = {0};
-        ss_put(&b, "ab", 2);
-        ss_put(&b, NULL, SIZE_MAX);
-        CHECK(b.err && b.n == 2);
-        free(b.p);
-    }
     printf("ssbuf_test (%zu-bit): %s (%d failures)\n", sizeof(size_t) * 8, fails ? "FAILED" : "ok", fails);
     return fails != 0;
 }

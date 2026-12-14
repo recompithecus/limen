@@ -236,15 +236,14 @@ void pmem_arena_restore(const void *bytes, size_t n) {
 /* ALBW_SSBUF_BLOCK_BEGIN (native/runtime/test/ssbuf_test.c compiles this block on its own)
  * Bounds are checked as `n > b->n - b->rd` (rd <= n always holds), never as `b->rd + n > b->n`: with
  * a huge length from a damaged state that sum wraps size_t on 32-bit and the check passes (GitHub #119). */
+/* ss_put is left exactly as it was: it is running when a state is saved, so it is on every saved stack and any change
+ * to its code makes every existing state unloadable ("ss_put was running and changed in this build"). It only writes
+ * the build's own data, never lengths read from a state. */
 void ss_put(SsBuf *b, const void *p, size_t n) {
     if (b->err) return;
-    if (n > SIZE_MAX - b->n) { b->err = 1; return; }
     if (b->n + n > b->cap) {
         size_t c = b->cap ? b->cap : 1 << 20;
-        while (c < b->n + n) {
-            if (c > SIZE_MAX / 2) { c = b->n + n; break; }
-            c *= 2;
-        }
+        while (c < b->n + n) c *= 2;
         uint8_t *q = realloc(b->p, c);
         if (!q) { b->err = 1; return; }
         b->p = q;
