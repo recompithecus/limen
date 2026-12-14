@@ -475,6 +475,13 @@ suite_render_standalone() {
             -lm -lpthread -o "$TMP/texpack_async_test$m" || return 1
         "$TMP/texpack_async_test$m" || return 1
         resolve_sdl_cflags "$m"
+        # GitHub #137: clang 20 enables -Wtentative-definition-incomplete-type by default; force it on here
+        # (newer clang has it off) for both the desktop and the Android / GLES flavour of render.c
+        clang -m"$m" -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-unused-parameter -fms-extensions \
+            -Wtentative-definition-incomplete-type -Inative/include "${SDL_CFLAGS[@]}" native/render/render.c || return 1
+        clang -m"$m" -std=gnu11 -fsyntax-only -Wall -Wextra -Werror -Wno-unused-parameter -fms-extensions \
+            -Wtentative-definition-incomplete-type -DALBW_ANDROID -DALBW_GLES -Inative/include "${SDL_CFLAGS[@]}" \
+            native/render/render.c || return 1
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fno-strict-aliasing -fms-extensions \
             -Inative/include "${SDL_CFLAGS[@]}" \
             native/render/render.c native/render/interp.c native/render/spec_key.c native/render/prog_cache.c \
