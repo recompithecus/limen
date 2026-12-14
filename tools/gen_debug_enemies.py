@@ -12,7 +12,7 @@ for line in open(os.path.join(root, "tools/data/enemy_skip.txt")):
 rows = []
 for line in open(os.path.join(root, "tools/data/enemy_packs.txt")):
     p = line.split()
-    areas = [a for a in p[2:] if a == "ActorCommon" or re.fullmatch(r"(Field|Indoor|Cave|Dungeon|Attraction|CrossBattle)[A-Za-z]*\d+", a)]
+    areas = [a for a in p[2:] if a == "ActorCommon" or re.fullmatch(r"(Field|Indoor|Cave|Dungeon|Attraction|CrossBattle|EnemyAttack)[A-Za-z]*\d+", a)]
     if p and p[0].startswith("Enemy") and p[0] not in skip and areas:
         rows.append('    {"%s", " %s "},' % (p[0], " ".join(areas)))
 with open(os.path.join(root, "native/platform/debug_enemies.h"), "w") as f:
