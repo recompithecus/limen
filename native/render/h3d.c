@@ -671,8 +671,10 @@ static int vtx_upload(H3dVtx *v, uint32_t verts) {
        previous binding when it rejects a bind: the data / attribute pointers would land in render.c's stream VBO or
        VAO). The buffer first: GL_ARRAY_BUFFER is not VAO state, so a rejected buffer leaves the bound VAO (and
        render.c's VAO shadow) as found; a rejected VAO bind leaves it too */
-    GLint prev_ab = 0;   /* put back when the draw is dropped: a dropped draw leaves GL_ARRAY_BUFFER as found (#102) */
-    glGetIntegerv(0x8894 /* GL_ARRAY_BUFFER_BINDING */, &prev_ab);
+    /* put back when a fresh VAO's bind is rejected: a dropped draw leaves GL_ARRAY_BUFFER as found (#102). Queried
+       only then (once per model): a glGet per upload can stall drivers with threaded dispatch */
+    GLint prev_ab = 0;
+    if (fresh_vao) glGetIntegerv(0x8894 /* GL_ARRAY_BUFFER_BINDING */, &prev_ab);
     glBindBuffer(GL_ARRAY_BUFFER, v->vbo);
     if (fresh_vbo) {
         GLint cur = 0;

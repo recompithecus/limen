@@ -502,10 +502,12 @@ typedef struct {
    next value: the frame interpolation producer seals a kick only when the top display's value moved during it */
 static uint64_t g_disp_write_seq;
 
-#define PEND_FILLS 64u   /* a power of two: pend_next wraps without a jump in the ring */
-/* the last PEND_FILLS game fills. applied: it cleared a cached surface when it ran (a new surface never takes it; a
-   surface recreated at a new shape does, #120). `reserved` keeps the struct free of padding (render_debug_pending_fills_hash) */
-typedef struct { uintptr_t start, end; uint32_t value; int bits; int applied, reserved; } PendingFill;
+/* game fills, two rings of 16 (a power of two: the counters wrap without a jump). pend: fills no cached surface took
+   (a surface made later at that memory starts from it). applied: fills that cleared a cached surface - only a surface
+   recreated at a new shape takes one (#120). seq orders the two; `reserved` keeps the struct free of padding
+   (render_debug_pending_fills_hash) */
+#define PEND_FILLS 16u
+typedef struct { uintptr_t start, end; uint32_t value; int bits; uint32_t seq; int reserved; } PendingFill;
 
 typedef struct {
     uintptr_t addr;
@@ -545,6 +547,8 @@ static struct {
     FboEnt *fbos; size_t nfbo, capfbo;
     Display *disp; size_t ndisp, capdisp;
     PendingFill pend[PEND_FILLS]; unsigned pend_next;
+    PendingFill applied[PEND_FILLS]; unsigned applied_next;
+    uint32_t fill_seq;
     TexEnt *tex; size_t ntex, captex;
 
     /* current pipeline state */
@@ -2392,16 +2396,27 @@ static Surface *surface_at(uintptr_t addr, int depth) {
 
 static void clear_surface(Surface *s, uint32_t value, int bits);
 
-/* a fill that happened before the surface existed (reshaped: also one that cleared it in its previous shape), else
-   a defined start (black / far) */
-static void surface_initial_clear(Surface *s, bool reshaped) {
+/* a fill that happened before the surface existed, else a defined start (black / far). A surface recreated at a new
+   shape takes the newest fill covering its address, also one that cleared it in its previous shape, and nothing else:
+   without one it is left as it always was (#120 changes only what the fill defines) */
+static const PendingFill *fill_covering(const PendingFill *ring, unsigned next, uintptr_t addr) {
     for (unsigned k = 1; k <= PEND_FILLS; k++) {
-        const PendingFill *f = &R.pend[(R.pend_next - k) % PEND_FILLS];
-        if (f->end && s->addr >= f->start && s->addr < f->end && (reshaped || !f->applied)) {
-            clear_surface(s, f->value, f->bits);
-            return;
-        }
+        const PendingFill *f = &ring[(next - k) % PEND_FILLS];
+        if (f->end && addr >= f->start && addr < f->end) return f;
     }
+    return NULL;
+}
+static void surface_initial_clear(Surface *s, bool reshaped) {
+    const PendingFill *f = fill_covering(R.pend, R.pend_next, s->addr);
+    if (reshaped) {
+        const PendingFill *a = fill_covering(R.applied, R.applied_next, s->addr);
+        if (a && (!f || (int32_t)(a->seq - f->seq) > 0)) f = a;
+    }
+    if (f) {
+        clear_surface(s, f->value, f->bits);
+        return;
+    }
+    if (reshaped) return;
     clear_surface(s, s->depth ? 0x00FFFFFFu : 0x000000FFu, 32);
     R.st.fills--; /* not a game fill */
 }
@@ -2420,7 +2435,7 @@ static Surface *surface_get(uintptr_t addr, int w, int h, int fmt, bool depth) {
         surface_alloc(s);
         /* the new texture's content is undefined. A heap address reused for a buffer of another size is typically
            filled first, and that fill cleared the old-shape surface (#120): the newest fill covering the address
-           carries over, else the defined start a new surface gets */
+           carries over */
         surface_initial_clear(s, true);
         return s;
     }
@@ -2533,8 +2548,9 @@ int render_fill(const void *start, uint32_t size, uint32_t value, int bits) {
         Surface *s = surface_at(a, -1);
         if (s) { clear_surface(s, value, bits); done = 1; }
     }
-    PendingFill *f = &R.pend[R.pend_next++ % PEND_FILLS];   /* also an applied one: a reshaped surface takes it (#120) */
-    f->start = a; f->end = a + size; f->value = value; f->bits = bits; f->applied = done; f->reserved = 0;
+    /* an applied one too, in its own ring: a reshaped surface takes it (#120); the pending ring is as it always was */
+    PendingFill *f = done ? &R.applied[R.applied_next++ % PEND_FILLS] : &R.pend[R.pend_next++ % PEND_FILLS];
+    f->start = a; f->end = a + size; f->value = value; f->bits = bits; f->seq = ++R.fill_seq; f->reserved = 0;
     unlock();
     return done;
 }
@@ -6764,6 +6780,8 @@ static struct {
     float cur_fy;
     RStats st;
     PendingFill pend[PEND_FILLS]; unsigned pend_next;
+    PendingFill applied[PEND_FILLS]; unsigned applied_next;
+    uint32_t fill_seq;
 } g_rrp_saved;
 static uint32_t g_rrp_blk[INTERP_BLK_COUNT];   /* blocks applied last in this replay */
 static RGLPhys g_rrp_phys;                      /* the canonical physical GL state at render_replay_begin */
@@ -6803,6 +6821,9 @@ __attribute__((noinline)) int render_replay_begin(void) {
     g_rrp_saved.st = R.st;
     memcpy(g_rrp_saved.pend, R.pend, sizeof R.pend);
     g_rrp_saved.pend_next = R.pend_next;
+    memcpy(g_rrp_saved.applied, R.applied, sizeof R.applied);
+    g_rrp_saved.applied_next = R.applied_next;
+    g_rrp_saved.fill_seq = R.fill_seq;
     R.cur_c = R.cur_d = NULL;   /* no canonical attachment stays bound for a replay write */
     R.cur_fbo = 0;
     R.replaying = true;
@@ -6860,6 +6881,9 @@ __attribute__((noinline)) int render_replay_end(void) {
     R.st = g_rrp_saved.st;
     memcpy(R.pend, g_rrp_saved.pend, sizeof R.pend);
     R.pend_next = g_rrp_saved.pend_next;
+    memcpy(R.applied, g_rrp_saved.applied, sizeof R.applied);
+    R.applied_next = g_rrp_saved.applied_next;
+    R.fill_seq = g_rrp_saved.fill_seq;
     R.frag_dirty = R.tev_dirty = R.vsf_dirty = true;
     if (!fraglight_replay_end()) g_replay_violation = true;   /* no replay LUT texture: not exact */
     /* the physical GL state as the canonical renderer left it (bindings of every unit, framebuffers, VAO, program,
@@ -7258,8 +7282,8 @@ void render_debug_stream_offsets(size_t *vbo_off, size_t *ibo_off) {
     if (ibo_off) *ibo_off = R.ibo_off;
 }
 uint64_t render_debug_pending_fills_hash(void) {
-    uint64_t h = hash_bytes(R.pend, sizeof R.pend);
-    return h ^ ((uint64_t)R.pend_next << 1);
+    uint64_t h = hash_bytes(R.pend, sizeof R.pend) ^ (hash_bytes(R.applied, sizeof R.applied) * 3);
+    return h ^ ((uint64_t)R.pend_next << 1) ^ ((uint64_t)R.applied_next << 33) ^ ((uint64_t)R.fill_seq << 17);
 }
 void render_debug_spec_gens(uint64_t *state_gen, uint64_t *cache_gen) {
     if (state_gen) *state_gen = g_spec_state_gen;

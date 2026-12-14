@@ -862,8 +862,10 @@ static uint64_t ff_state(void) {
     h = h_bytes(h, G.dr, sizeof G.dr);
     return h;
 }
+static unsigned g_clears;   /* glClearBufferfv / fi calls */
 static void mk_ClearBufferfv(GLenum b, GLint i, const GLfloat *v) {
     U(i);
+    g_clears++;
     GLuint f = G.draw_fbo;
     if (!f) g_default_fb_touch++;
     if (!f || f >= MAXN || b != 0x1800) return;
@@ -877,6 +879,7 @@ static void mk_ClearBufferfv(GLenum b, GLint i, const GLfloat *v) {
 }
 static void mk_ClearBufferfi(GLenum b, GLint i, GLfloat d, GLint s) {
     U(b); U(i);
+    g_clears++;
     GLuint f = G.draw_fbo;
     if (!f) g_default_fb_touch++;
     if (!f || f >= MAXN) return;
@@ -3734,7 +3737,7 @@ static void test_rc2_display_no_fbo(void) {
    carries into the recreated one (its texture's content is undefined). A new surface inside an already-applied
    fill's range still starts from the defined black / far (unchanged) */
 static uint8_t g_reuse_c[128 * 128 * 4], g_reuse_d[128 * 128 * 4], g_ref_c[64 * 64 * 4], g_ref_d[64 * 64 * 4];
-static uint8_t g_ref_c2[64 * 64 * 4], g_ref_d2[64 * 64 * 4];
+static uint8_t g_ref_c2[64 * 64 * 4], g_ref_d2[64 * 64 * 4], g_late_c[64 * 64 * 4];
 static void test_fill_reused_address(void) {
     unsigned t = 0;
     /* references: a 64x64 pair created after its fill (the pending path), and a pair with no fill at all */
@@ -3768,6 +3771,19 @@ static void test_fill_reused_address(void) {
     CHECK(t && tex_content(t) == black);
     render_debug_surface_fbo((uintptr_t)(g_reuse_d + 64 * 64 * 4), 1, &t);
     CHECK(t && tex_content(t) == far);
+
+    /* the pending ring is as it always was: fills that cleared a cached surface (a game clearing its buffers every
+       frame) never push out a fill still waiting for its surface */
+    CHECK(render_fill(g_late_c, sizeof g_late_c, 0x336699FFu, 32) == 0);
+    for (int i = 0; i < 70; i++) CHECK(render_fill(g_reuse_c, 64 * 64 * 4, 0x11111111u * (unsigned)(i & 7), 32) == 1);
+    render_set_target((uintptr_t)g_late_c, RFMT_RGBA8, 0, RDEPTH_D24S8, 64, 64);
+    render_debug_surface_fbo((uintptr_t)g_late_c, 0, &t);
+    CHECK(t && tex_content(t) == want_c);
+
+    /* a reshaped surface with no fill covering it is left as it always was: no clear is added */
+    unsigned clears0 = g_clears;
+    render_set_target((uintptr_t)g_ref_c2, RFMT_RGBA8, 0, RDEPTH_D24S8, 32, 32);
+    CHECK(g_clears == clears0);
     CHECK(g_gl_error == 0);
     render_set_target((uintptr_t)g_main, RFMT_RGBA8, (uintptr_t)g_depth, RDEPTH_D24S8, TOP_W, TOP_H);
     render_frame_end();
