@@ -480,9 +480,11 @@ static int albw_upd_win_rm(const char *path, int depth) {
             for (size_t off = 0;;) {
                 const FILE_ID_BOTH_DIR_INFO *e = (const FILE_ID_BOTH_DIR_INFO *)(buf + off);
                 char name[MAX_PATH * 3];
+                BOOL lossy = FALSE;
                 int nl = WideCharToMultiByte(CP_ACP, 0, e->FileName, (int)(e->FileNameLength / sizeof(WCHAR)),
-                                             name, (int)sizeof name - 1, NULL, NULL);
-                if (nl <= 0) rc = -1;
+                                             name, (int)sizeof name - 1, NULL, &lossy);
+                /* a name the ANSI code page cannot spell would open as "not found" (counted as deleted): a failure */
+                if (nl <= 0 || lossy) rc = -1;
                 else {
                     name[nl] = 0;
                     if (strcmp(name, ".") && strcmp(name, "..")) {
