@@ -586,6 +586,11 @@ static void note_write_buf(GLuint b) {
     if (in_replay()) { if (g_buf[b].replay) g_replay_writes++; else g_live_writes++; }
 }
 static unsigned g_immutable_respecs;   /* glBufferData on an immutable store (must stay 0) */
+/* GitHub #131: the stream stores (GL_ARRAY_BUFFER / GL_ELEMENT_ARRAY_BUFFER) */
+static int g_inject_stream_oom;   /* n: the n-th glBufferData on a stream target from now: GL_OUT_OF_MEMORY, no store */
+static int g_inject_map_null;     /* the next glMapBufferRange that is not persistent: NULL and GL_OUT_OF_MEMORY */
+static int g_inject_map_null_wrap;   /* ... the next one that invalidates the whole store (a stream wrap) */
+static unsigned g_stream_specs;   /* glBufferData calls on the stream targets */
 static void mk_glBufferData(GLenum t, GLsizeiptr s, const void *d, GLenum u) {
     U(u);
     GLuint *p = buf_binding(t);
@@ -593,6 +598,16 @@ static void mk_glBufferData(GLenum t, GLsizeiptr s, const void *d, GLenum u) {
     if (t == 0x8F37 && g_inject_upload_oom) { g_inject_upload_oom = 0; g_gl_error = 0x0505; return; }
     if (t == 0x8F37) g_copy_write_specs++;
     MBuf *m = &g_buf[*p];
+    if (t == 0x8892 || t == 0x8893) {
+        g_stream_specs++;
+        if (g_inject_stream_oom && !--g_inject_stream_oom) {   /* the old store is gone, no new one */
+            free(m->b);
+            m->b = calloc(1, 1);
+            m->n = 0;
+            g_gl_error = 0x0505;
+            return;
+        }
+    }
     if (m->immutable) { g_immutable_respecs++; g_gl_error = 0x0502; return; }
     note_write_buf(*p);
     free(m->b);
@@ -620,6 +635,7 @@ static void mk_glBufferSubData(GLenum t, GLintptr o, GLsizeiptr s, const void *d
     MBuf *m = &g_buf[*p];
     note_write_buf(*p);
     if ((size_t)o + (size_t)s <= m->n) memcpy(m->b + o, d, (size_t)s);
+    else g_gl_error = 0x0501;   /* GL_INVALID_VALUE: past the store (a store that could not be allocated has none) */
 }
 /* buffer mapping (the GLES stream path). Fault injection: the next glUnmapBuffer reports GL_FALSE (the data store
    became undefined while mapped: OpenGL ES 3.2 §6.3.1) - the store's whole content is garbage afterwards */
@@ -629,6 +645,8 @@ static unsigned g_unmaps;
 static void *mk_MapBufferRange(GLenum t, GLintptr o, GLsizeiptr n, GLbitfield a) {
     GLuint *b = buf_binding(t);
     if (!b || !*b || *b >= MAXN || g_map.p || (size_t)o + (size_t)n > g_buf[*b].n) { g_gl_error = 0x0502; return NULL; }
+    if (!(a & 0x0040) && g_inject_map_null) { g_inject_map_null = 0; g_gl_error = 0x0505; return NULL; }
+    if ((a & 0x0008) && g_inject_map_null_wrap) { g_inject_map_null_wrap = 0; g_gl_error = 0x0505; return NULL; }
     if (a & 0x0040) {   /* MAP_PERSISTENT: immutable stores only; the client writes the store itself until it unmaps */
         if (!g_buf[*b].immutable || g_buf[*b].pmap) { g_gl_error = 0x0502; return NULL; }
         g_buf[*b].pmap = 1;
@@ -4531,6 +4549,9 @@ static void capture_vtx_plan_drop_case(void);
 static void perf_only_no_producer_report_case(void);
 static void interleaved_big_case(void);
 static void unmap_false_midraw_case(void);
+static void stream_wrap_oom_case(void);
+static void stream_null_map_wrap_case(void);
+static void stream_null_map_case(void);
 static int run_suite(void) {
     /* the program binary cache open (a program built inside a capture saves its binary: the reviewer's shader-cache
        drain), in fresh per-process files */
@@ -4638,6 +4659,9 @@ static int run_suite(void) {
     ps_case(perf_only_no_producer_report_case, "ALBW_INTERP_PERF alone prints no producer report");
     ps_case(interleaved_big_case, "a large interleaved draw is one upload");   /* the desktop default path too */
     ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
+    ps_case(stream_wrap_oom_case, "a stream store that cannot be allocated at a wrap");
+    ps_case(stream_null_map_wrap_case, "a NULL map on a wrapping upload re-specifies the store");
+    ps_case(stream_null_map_case, "a NULL map falls back to glBufferSubData");
 
     /* the strict profile held throughout */
     CHECK(g_core_violations == 0);
@@ -5093,6 +5117,97 @@ static void unmap_false_midraw_case(void) {
     CHECK(g_gl_error == 0);
 }
 
+/* GitHub #131: GL errors on the fallback stream paths (map per upload, glBufferSubData). Every profile; the persistent
+   ring has its own case (pst_retire_oom). The forked case starts at whatever stream offset the suite left, so it
+   draws 1.2 MB at a time until the buffer starts over (the injection is used up there): returns that draw's
+   g_draws before it, or -1 */
+static long stream_draw_until(const int *armed) {
+    ps_big_geometry();
+    for (int i = 0; i < 12; i++) {
+        long d = (long)g_draws;
+        render_draw(RPRIM_TRIANGLES, 7, 100000);
+        if (!*armed) return d;
+    }
+    return -1;
+}
+/* a store that cannot be allocated at a wrap (GL_OUT_OF_MEMORY) drops the draw instead of drawing from nothing,
+   and the next upload specifies it again */
+static void stream_wrap_oom_case(void) {
+    if (ps_mapped()) return;   /* the persistent ring never re-specifies at a wrap */
+    ps_target();
+    ps_small_draw();
+    uint64_t dg = g_last_dg;
+    if (g_gl_es) g_inject_map_null_wrap = 1;   /* map per upload: the wrapping map fails, the fallback re-specifies */
+    g_inject_stream_oom = 1;
+    unsigned s0 = g_stream_specs;
+    cap_window_open();
+    long d0 = stream_draw_until(&g_inject_stream_oom);
+    CHECK(cap_window_close() == 1);       /* a capture window hears of it */
+    CHECK(d0 >= 0 && g_inject_map_null_wrap == 0);
+    CHECK((long)g_draws == d0);           /* the wrapping draw was dropped */
+    CHECK(g_stream_specs == s0 + 1);
+    ps_small_draw();                      /* the store is specified again first */
+    CHECK(g_stream_specs == s0 + 2);
+    CHECK((long)g_draws == d0 + 1);
+    CHECK(g_last_dg == dg);
+    ps_small_draw();
+    CHECK(g_stream_specs == s0 + 2);      /* once */
+    CHECK((long)g_draws == d0 + 2);
+    CHECK(g_gl_error == 0);
+}
+/* map per upload: a NULL map on a wrapping upload had set the offset to 0 without invalidating the store, so the
+   glBufferSubData fallback wrote into the old store and the following unsynchronized maps overwrote bytes earlier
+   draws had not read. The fallback now re-specifies the store when the upload wrapped */
+static void stream_null_map_wrap_case(void) {
+    if (!g_gl_es || ps_mapped()) return;
+    ps_target();
+    unsigned s0 = g_stream_specs;
+    g_inject_map_null_wrap = 1;
+    long d0 = stream_draw_until(&g_inject_map_null_wrap);
+    CHECK(d0 >= 0);
+    CHECK(g_stream_specs == s0 + 1);      /* the store was re-specified (orphaned) before the fallback upload */
+    CHECK((long)g_draws == d0 + 1);       /* and the draw issued from it */
+    uint64_t dg = g_last_dg;
+    render_draw(RPRIM_TRIANGLES, 7, 100000);
+    CHECK((long)g_draws == d0 + 2 && g_last_dg == dg);
+    CHECK(g_gl_error == 0);
+}
+/* a NULL map that does not wrap: the glBufferSubData fallback uploads, and an error there drops the draw */
+static void stream_null_map_case(void) {
+    if (!g_gl_es || ps_mapped()) return;
+    ps_target();
+    ps_small_draw();
+    uint64_t dg = g_last_dg;
+    unsigned d0 = g_draws, s0 = g_stream_specs;
+    g_inject_map_null = 1;
+    ps_small_draw();
+    CHECK(g_draws == d0 + 1 && g_last_dg == dg && g_stream_specs == s0);
+    CHECK(g_gl_error == 0);
+}
+
+/* GitHub #131: the replacement store made when the persistent ring is given up cannot be allocated. The draws are
+   dropped (no stream to draw from) until the next upload specifies it again */
+static void pst_retire_oom(void) {
+    g_ps_lag = 1;
+    ps_target();
+    ps_big_geometry();
+    render_draw(RPRIM_TRIANGLES, 0, 180000);
+    g_inject_fence_err = 1;     /* the ring is given up at the next draw ... */
+    g_inject_stream_oom = 1;    /* ... and its vertex buffer's replacement store fails */
+    unsigned s0 = g_stream_specs;
+    ps_small_draw();
+    CHECK(ps_mapped() == 0);
+    CHECK(g_inject_stream_oom == 0);
+    unsigned d0 = g_draws;
+    ps_small_draw();
+    CHECK(g_stream_specs >= s0 + 3);   /* vertex (failed), index, vertex again */
+    CHECK(g_draws == d0 + 1);
+    ps_small_draw();
+    CHECK(g_draws == d0 + 2);
+    CHECK(g_immutable_respecs == 0);
+    CHECK(g_gl_error == 0);
+}
+
 static int run_persist_suite(void) {
     setenv("ALBW_STREAM", "persist", 1);
     setenv("ALBW_NO_PROGRAM_CACHE", "1", 1);
@@ -5121,6 +5236,7 @@ static int run_persist_suite(void) {
     ps_case(interleaved_big_case, "a large interleaved draw is one upload");
     ps_case(pst_index_sync_failure, "sync failure at the index upload of a draw");
     ps_case(unmap_false_midraw_case, "stream store lost between two uploads of a draw");
+    ps_case(pst_retire_oom, "the replacement store of a given-up ring cannot be allocated");
     if (g_failures) {
         fprintf(stderr, "interp_sandbox_test (%zu-bit, GLES 3.2 persistent stream): %d FAILED\n", sizeof(void *) * 8, g_failures);
         return 1;

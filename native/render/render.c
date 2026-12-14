@@ -4597,6 +4597,23 @@ static int stream_mode_init(void) {
     return want;
 }
 
+/* an ordinary (re)specified stream store GL could not allocate (GL_OUT_OF_MEMORY...), by ring (0 vertex, 1 index):
+ * stream() specifies it again before the next upload and drops draws until that works (GitHub #131) */
+static bool g_stream_lost[2];
+static int stream_ring(GLenum target) { return target == GL_ARRAY_BUFFER ? 0 : 1; }
+
+/* (re)specify the ordinary store of the stream buffer bound to target. false: GL rejected it (the error is taken,
+ * so inside a capture window the frame fails) and the ring is marked lost. Only at start-up, at a wrap or a
+ * retirement: never per upload, where a glGetError can stall drivers with threaded dispatch */
+static bool stream_store(GLenum target, size_t cap) {
+    (void)gl_err_drain();   /* earlier commands' errors are not this one's */
+    glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
+    GLenum e = gl_err_drain();
+    g_stream_lost[stream_ring(target)] = e != 0;
+    if (e) WARN_ONCE("GL: could not allocate a %zu-byte stream buffer (GL error 0x%04x): draws dropped until it can", cap, e);
+    return !e;
+}
+
 /* give buf (bound to target) its store: immutable + mapped once when persistent, else glBufferData */
 static void stream_buffer_init(GLenum target, GLuint *buf, size_t cap, PStream *ps) {
     memset(ps, 0, sizeof *ps);
@@ -4613,7 +4630,7 @@ static void stream_buffer_init(GLenum target, GLuint *buf, size_t cap, PStream *
         glGenBuffers(1, buf);
         glBindBuffer(target, *buf);
     }
-    glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
+    (void)stream_store(target, cap);   /* failure: g_stream_lost, retried at the first upload */
 }
 
 /* give one ring up: its buffer is deleted (GL keeps the store for the draws already issued from it) and replaced
@@ -4629,9 +4646,9 @@ static void ps_retire_ring(GLenum target, GLuint *buf, size_t cap, PStream *ps, 
     glDeleteBuffers(1, buf);
     glGenBuffers(1, buf);
     glBindBuffer(target, *buf);
-    glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
     memset(ps, 0, sizeof *ps);
     *off = 0;
+    (void)stream_store(target, cap);   /* failure: g_stream_lost, retried at the next upload */
 }
 
 /* persistent streaming is given up for the rest of the run (a segment's fence could not be made or never
@@ -4744,6 +4761,17 @@ static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const voi
     glBindBuffer(target, buf);
     size_t o = (*off + 15) & ~(size_t)15;
     PStream *ps = buf == R.vbo ? &g_ps_vbo : buf == R.ibo ? &g_ps_ibo : NULL;
+    if ((buf == R.vbo || buf == R.ibo) && g_stream_lost[stream_ring(target)]) {
+        /* the store could not be allocated: try again. Not yet: drop the draw (no GL command says so: inside a
+           capture window a failure of the frame). A new store holds none of this draw's earlier vertex uploads */
+        if (!stream_store(target, cap) || (target == GL_ARRAY_BUFFER && g_draw_vtx_uploads)) {
+            *off = 0;
+            gl_fault_note();
+            return false;
+        }
+        *off = 0;
+        o = 0;
+    }
     if (ps && ps->ptr && n) {
         bool wrapped = o + n > cap;
         if (wrapped) o = 0;
@@ -4753,9 +4781,10 @@ static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const voi
         *out = o;
         return true;
     }
+    bool wrap = o + n > cap;   /* this upload starts the buffer over: its store is invalidated / re-specified */
     if (g_gl_es && rgl_map_range && n && g_stream_mode != 1) {
         GLbitfield fl = 0x0002 /* MAP_WRITE */ | 0x0020 /* MAP_UNSYNCHRONIZED */ | 0x0004 /* MAP_INVALIDATE_RANGE */;
-        if (o + n > cap) { o = 0; fl = 0x0002 | 0x0008 /* MAP_INVALIDATE_BUFFER */; }
+        if (wrap) { o = 0; fl = 0x0002 | 0x0008 /* MAP_INVALIDATE_BUFFER */; }
         void *p = rgl_map_range(target, (GLintptr)o, (GLsizeiptr)n, fl);
         if (p) {
             memcpy(p, data, n);
@@ -4769,19 +4798,41 @@ static bool stream(GLenum target, GLuint buf, size_t *off, size_t cap, const voi
                it may have read undefined data - inside a capture window a failure of the frame (gl_fault_note) */
             gl_fault_note();
             WARN_ONCE("GL: glUnmapBuffer reported a corrupted stream buffer: re-specified");
-            glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
             /* the new store does not hold the earlier vertex uploads of the draw being set up either: that draw
-               has nothing to read them from and is dropped */
-            if (target == GL_ARRAY_BUFFER && g_draw_vtx_uploads) { *off = 0; return false; }
+               has nothing to read them from and is dropped (as is any draw when the store cannot be allocated) */
+            if (!stream_store(target, cap) || (target == GL_ARRAY_BUFFER && g_draw_vtx_uploads)) { *off = 0; return false; }
             glBufferSubData(target, 0, (GLsizeiptr)n, data);
             *off = n;
             *out = 0;
             return true;
         }
+        /* NULL (GL_OUT_OF_MEMORY, ...): upload with glBufferSubData instead and confirm it - a rare path, so its
+           error is checked. A map that was to wrap had set o to 0 but never invalidated the store: it is
+           re-specified here, else later unsynchronized maps from offset n on could overwrite bytes that draws
+           issued up to a lap earlier have not read yet (#131) */
+        if (wrap && (!stream_store(target, cap) || (target == GL_ARRAY_BUFFER && g_draw_vtx_uploads))) {
+            *off = 0;
+            gl_fault_note();
+            return false;
+        }
+        (void)gl_err_drain();   /* the failed map's own error */
+        glBufferSubData(target, (GLintptr)o, (GLsizeiptr)n, data);
+        if (gl_err_drain()) {   /* taken: inside a capture window a failure of the frame */
+            WARN_ONCE("GL: stream upload failed after a failed map: draw dropped");
+            return false;
+        }
+        *off = o + n;
+        *out = o;
+        return true;
     }
-    if (o + n > cap) {
-        glBufferData(target, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
+    if (wrap) {
         o = 0;
+        /* a new store holds none of this draw's earlier vertex uploads: the draw is dropped with it */
+        if (!stream_store(target, cap) || (target == GL_ARRAY_BUFFER && g_draw_vtx_uploads)) {
+            *off = 0;
+            gl_fault_note();
+            return false;
+        }
     }
     glBufferSubData(target, (GLintptr)o, (GLsizeiptr)n, data);
     *off = o + n;
