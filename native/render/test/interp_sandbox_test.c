@@ -939,7 +939,9 @@ static uint64_t draw_digest(GLenum mode, GLsizei count, int indexed, GLenum ityp
     if (p && p->fog0 == 5) h = h_mix(h_mix(h, tex_content(G.t2d[6])), tex_eff_params(G.t2d[6], 6));
     if (p && p->set[LOC_FL_L]) h = h_mix(h_mix(h, tex_content(G.t2d[4])), tex_eff_params(G.t2d[4], 4));
     const MVao *v = &g_vao[G.vao];
-    if (p && p->noattr) return h;   /* no vertex input: nothing fetched, whatever arrays the VAO has on */
+    /* no vertex input: nothing fetched, whatever arrays the VAO has on. gl_VertexID still starts at `first` (#102:
+       SCAN_VS reads it, so a draw from another first vertex reads other corners) */
+    if (p && p->noattr) return h_mix(h_mix(h, 0xF125), (uint64_t)(int64_t)first);
     for (GLsizei k = 0; k < count; k++) {
         int64_t vtx = first + k;
         if (indexed) {
@@ -3728,6 +3730,15 @@ static void test_rc2_display_no_fbo(void) {
 /* #102: with the producer on (run_suite sets ALBW_INTERP=1), a display copy GL rejects does not move the display's
    write sequence (a frame that wrote nothing would seal, and HASH report the old image COMPLETE), reports nothing
    copied and keeps its source */
+/* #102: the mock's digest of a draw without vertex inputs depends on `first` (gl_VertexID starts there) */
+static void test_mock_first_vertex(void) {
+    GLuint save = G.prog;
+    for (GLuint i = 50000; i < g_next_prog; i++)
+        if (g_prog[i - 50000].noattr) { G.prog = i; break; }
+    CHECK(G.prog >= 50000 && g_prog[G.prog - 50000].noattr);
+    if (G.prog >= 50000) CHECK(draw_digest(GL_TRIANGLE_STRIP, 4, 0, 0, 0, 0, 0) != draw_digest(GL_TRIANGLE_STRIP, 4, 0, 0, 0, 0, 1));
+    G.prog = save;
+}
 static void test_rejected_transfer_seq(void) {
     CHECK(interp_producer_wanted());
     render_display_register(g_rc2_disp, sizeof g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8);
@@ -4748,6 +4759,7 @@ static int run_suite(void) {
     test_rc2_display_no_fbo();
     test_rc2_rtt_no_tex();
     test_rejected_transfer_seq();
+    test_mock_first_vertex();
     test_rc2_dump_no_fbo();
     test_producer_wiring();
     test_final_canon_read_fallback();

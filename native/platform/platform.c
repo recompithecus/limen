@@ -2387,6 +2387,9 @@ static int plat_layout_event(const SDL_Event *e) {
             plat_layout_update();
             layout_edit_update(&g_layout_edit, &g_layout_cfg, &g_layout, e->motion.x * pd, e->motion.y * pd, (mod & SDL_KMOD_SHIFT) != 0,
                                (mod & SDL_KMOD_ALT) != 0);
+            /* the composited rectangles move with the drag, not at mouse-up (plat_layout_changed): a frame retained
+               before must not be shown in the new placement (#102). One atomic add */
+            interp_note_cfg_event(INTERP_CFG_RESIZE);
             return 1;
         }
         if (g_layout_editing) {
