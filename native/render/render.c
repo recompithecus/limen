@@ -2333,8 +2333,15 @@ static int surface_alloc(Surface *s) {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
     }
     int complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    if (!complete)
+    if (!complete) {
+        /* never kept (#102): an incomplete framebuffer's name looked usable, so a transfer blitted into it (GL
+           rejects that), reported the copy done and cleared its source. Without one the surface is skipped like
+           any surface whose framebuffer could not be made, and a display makes its image again (display_image) */
         rlog("surface %#lx (%dx%d %s) FBO incomplete", (unsigned long)s->addr, s->w, s->h, s->depth ? "depth" : "colour");
+        rglDeleteFramebuffers(1, &s->fbo);
+        s->fbo = 0;
+        invalidate_fbo();
+    }
     bind_fbo(R.cur_fbo);
     R.st.surfaces++;
     return complete;
@@ -2592,7 +2599,14 @@ void render_display_unregister(const void *mem) {
 
 static Surface *display_image(Display *d, int w, int h, int fmt) {
     /* a size change, or an image whose framebuffer could not be made (surface_alloc): allocated again, never kept */
-    if (d->img && (d->img->w != w || d->img->h != h || !d->img->fbo)) { surface_free(d->img); free(d->img); d->img = NULL; }
+    if (d->img && (d->img->w != w || d->img->h != h || !d->img->fbo)) {
+        surface_free(d->img);
+        free(d->img);
+        d->img = NULL;
+        /* the new image holds nothing until a transfer into it succeeds: a display shown before is not shown on an
+           image whose framebuffer may not even exist (#102) */
+        d->valid = false;
+    }
     if (!d->img) {
         d->img = calloc(1, sizeof *d->img);
         if (!d->img) abort();

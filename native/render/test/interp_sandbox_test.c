@@ -3690,6 +3690,31 @@ static void test_rc2_display_no_fbo(void) {
     render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
     CHECK(render_debug_display_tex((uintptr_t)g_rc2_disp, &fb) != 0 && fb != 0);   /* made again */
     CHECK(render_display_shown(g_rc2_disp));
+    /* #102: a display shown before, resized (a new image) whose framebuffer cannot be made: not shown any more */
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    g_inject_fresh_fbo_bind = 0;
+    render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H - 8, RFMT_RGBA8, 0, 0);
+    CHECK(g_inject_fresh_fbo_bind == -1);
+    g_inject_fresh_fbo_bind = -1;
+    (void)mk_glGetError();
+    CHECK(!render_display_shown(g_rc2_disp));
+    render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8, 0, 0);
+    CHECK(render_display_shown(g_rc2_disp));
+    /* #102: ... and one whose framebuffer is made but incomplete: not kept, so the transfer copies nothing, does not
+       clear its source and does not show the display */
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    c0 = tex_content(mt);
+    g_inject_canon_incomplete = 0;   /* the new image's framebuffer (the source's exists) */
+    g_injected_incomplete = 0;
+    render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H - 8, RFMT_RGBA8, 0, 0);
+    CHECK(g_inject_canon_incomplete == -1 && g_injected_incomplete != 0);
+    g_inject_canon_incomplete = -1;
+    CHECK(!g_fbo[g_injected_incomplete].alive);
+    CHECK(tex_content(mt) == c0);
+    CHECK(!render_display_shown(g_rc2_disp));
+    (void)mk_glGetError();
+    render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H - 8, RFMT_RGBA8, 0, 0);
+    CHECK(render_display_shown(g_rc2_disp));   /* made again */
     render_frame_end();
     render_display_unregister(g_rc2_disp);
 }
