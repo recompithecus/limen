@@ -502,7 +502,10 @@ typedef struct {
    next value: the frame interpolation producer seals a kick only when the top display's value moved during it */
 static uint64_t g_disp_write_seq;
 
-typedef struct { uintptr_t start, end; uint32_t value; int bits; } PendingFill;
+#define PEND_FILLS 64u   /* a power of two: pend_next wraps without a jump in the ring */
+/* the last PEND_FILLS game fills. applied: it cleared a cached surface when it ran (a new surface never takes it; a
+   surface recreated at a new shape does, #120). `reserved` keeps the struct free of padding (render_debug_pending_fills_hash) */
+typedef struct { uintptr_t start, end; uint32_t value; int bits; int applied, reserved; } PendingFill;
 
 typedef struct {
     uintptr_t addr;
@@ -541,7 +544,7 @@ static struct {
     Surface **surf; size_t nsurf, capsurf;
     FboEnt *fbos; size_t nfbo, capfbo;
     Display *disp; size_t ndisp, capdisp;
-    PendingFill pend[16]; unsigned pend_next;
+    PendingFill pend[PEND_FILLS]; unsigned pend_next;
     TexEnt *tex; size_t ntex, captex;
 
     /* current pipeline state */
@@ -2389,6 +2392,19 @@ static Surface *surface_at(uintptr_t addr, int depth) {
 
 static void clear_surface(Surface *s, uint32_t value, int bits);
 
+/* a fill that happened before the surface existed (reshaped: also one that cleared it in its previous shape), else
+   a defined start (black / far) */
+static void surface_initial_clear(Surface *s, bool reshaped) {
+    for (unsigned k = 1; k <= PEND_FILLS; k++) {
+        const PendingFill *f = &R.pend[(R.pend_next - k) % PEND_FILLS];
+        if (f->end && s->addr >= f->start && s->addr < f->end && (reshaped || !f->applied)) {
+            clear_surface(s, f->value, f->bits);
+            return;
+        }
+    }
+    clear_surface(s, s->depth ? 0x00FFFFFFu : 0x000000FFu, 32);
+    R.st.fills--; /* not a game fill */
+}
 /* surface at addr with this size/format, (re)created as needed */
 static Surface *surface_get(uintptr_t addr, int w, int h, int fmt, bool depth) {
     if (!addr || w <= 0 || h <= 0 || w > 4096 || h > 4096 || rrp_guard()) return NULL;
@@ -2402,6 +2418,10 @@ static Surface *surface_get(uintptr_t addr, int w, int h, int fmt, bool depth) {
         s->w = w; s->h = h; s->fmt = fmt;
         s->bytes = (size_t)w * h * (depth ? depth_bytes(fmt) : fmt_bytes(fmt));
         surface_alloc(s);
+        /* the new texture's content is undefined. A heap address reused for a buffer of another size is typically
+           filled first, and that fill cleared the old-shape surface (#120): the newest fill covering the address
+           carries over, else the defined start a new surface gets */
+        surface_initial_clear(s, true);
         return s;
     }
     Surface *s = calloc(1, sizeof *s);
@@ -2412,16 +2432,7 @@ static Surface *surface_get(uintptr_t addr, int w, int h, int fmt, bool depth) {
     VEC_PUSH(R.surf, R.nsurf, R.capsurf);
     R.surf[R.nsurf++] = s;
     if (g_trace) rlog("new %s surface %#lx %dx%d fmt %d", depth ? "depth" : "colour", (unsigned long)addr, w, h, fmt);
-    /* a fill that happened before the surface existed, else a defined start (black / far) */
-    unsigned k = 1;
-    for (; k <= 16; k++) {
-        const PendingFill *f = &R.pend[(R.pend_next - k) % 16];
-        if (f->end && addr >= f->start && addr < f->end) { clear_surface(s, f->value, f->bits); break; }
-    }
-    if (k > 16) {
-        clear_surface(s, depth ? 0x00FFFFFFu : 0x000000FFu, 32);
-        R.st.fills--; /* not a game fill */
-    }
+    surface_initial_clear(s, false);
     return s;
 }
 
@@ -2522,10 +2533,8 @@ int render_fill(const void *start, uint32_t size, uint32_t value, int bits) {
         Surface *s = surface_at(a, -1);
         if (s) { clear_surface(s, value, bits); done = 1; }
     }
-    if (!done) {
-        PendingFill *f = &R.pend[R.pend_next++ % 16];
-        f->start = a; f->end = a + size; f->value = value; f->bits = bits;
-    }
+    PendingFill *f = &R.pend[R.pend_next++ % PEND_FILLS];   /* also an applied one: a reshaped surface takes it (#120) */
+    f->start = a; f->end = a + size; f->value = value; f->bits = bits; f->applied = done; f->reserved = 0;
     unlock();
     return done;
 }
@@ -6754,7 +6763,7 @@ static struct {
     uint16_t vsb;
     float cur_fy;
     RStats st;
-    PendingFill pend[16]; unsigned pend_next;
+    PendingFill pend[PEND_FILLS]; unsigned pend_next;
 } g_rrp_saved;
 static uint32_t g_rrp_blk[INTERP_BLK_COUNT];   /* blocks applied last in this replay */
 static RGLPhys g_rrp_phys;                      /* the canonical physical GL state at render_replay_begin */

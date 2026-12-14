@@ -3730,6 +3730,48 @@ static void test_rc2_display_no_fbo(void) {
 /* #102: with the producer on (run_suite sets ALBW_INTERP=1), a display copy GL rejects does not move the display's
    write sequence (a frame that wrote nothing would seal, and HASH report the old image COMPLETE), reports nothing
    copied and keeps its source */
+/* #120: a heap address reused for a render target of another size: the fill that cleared the old-shape surface
+   carries into the recreated one (its texture's content is undefined). A new surface inside an already-applied
+   fill's range still starts from the defined black / far (unchanged) */
+static uint8_t g_reuse_c[128 * 128 * 4], g_reuse_d[128 * 128 * 4], g_ref_c[64 * 64 * 4], g_ref_d[64 * 64 * 4];
+static uint8_t g_ref_c2[64 * 64 * 4], g_ref_d2[64 * 64 * 4];
+static void test_fill_reused_address(void) {
+    unsigned t = 0;
+    /* references: a 64x64 pair created after its fill (the pending path), and a pair with no fill at all */
+    render_fill(g_ref_c, sizeof g_ref_c, 0x336699FFu, 32);
+    render_fill(g_ref_d, sizeof g_ref_d, 0x00123456u, 32);
+    render_set_target((uintptr_t)g_ref_c, RFMT_RGBA8, (uintptr_t)g_ref_d, RDEPTH_D24S8, 64, 64);
+    render_debug_surface_fbo((uintptr_t)g_ref_c, 0, &t);
+    uint64_t want_c = tex_content(t);
+    render_debug_surface_fbo((uintptr_t)g_ref_d, 1, &t);
+    uint64_t want_d = tex_content(t);
+    render_set_target((uintptr_t)g_ref_c2, RFMT_RGBA8, (uintptr_t)g_ref_d2, RDEPTH_D24S8, 64, 64);
+    render_debug_surface_fbo((uintptr_t)g_ref_c2, 0, &t);
+    uint64_t black = tex_content(t);
+    render_debug_surface_fbo((uintptr_t)g_ref_d2, 1, &t);
+    uint64_t far = tex_content(t);
+    CHECK(want_c != black && want_d != far);
+
+    /* 128x128 at the address, filled while it exists (the fill clears it: applied), then 64x64 at the same address */
+    render_set_target((uintptr_t)g_reuse_c, RFMT_RGBA8, (uintptr_t)g_reuse_d, RDEPTH_D24S8, 128, 128);
+    CHECK(render_fill(g_reuse_c, sizeof g_reuse_c, 0x336699FFu, 32) == 1);
+    CHECK(render_fill(g_reuse_d, sizeof g_reuse_d, 0x00123456u, 32) == 1);
+    render_set_target((uintptr_t)g_reuse_c, RFMT_RGBA8, (uintptr_t)g_reuse_d, RDEPTH_D24S8, 64, 64);
+    render_debug_surface_fbo((uintptr_t)g_reuse_c, 0, &t);
+    CHECK(t && tex_content(t) == want_c);
+    render_debug_surface_fbo((uintptr_t)g_reuse_d, 1, &t);
+    CHECK(t && tex_content(t) == want_d);
+
+    /* a new surface inside the applied fills' ranges: the defined start, as before */
+    render_set_target((uintptr_t)(g_reuse_c + 64 * 64 * 4), RFMT_RGBA8, (uintptr_t)(g_reuse_d + 64 * 64 * 4), RDEPTH_D24S8, 64, 64);
+    render_debug_surface_fbo((uintptr_t)(g_reuse_c + 64 * 64 * 4), 0, &t);
+    CHECK(t && tex_content(t) == black);
+    render_debug_surface_fbo((uintptr_t)(g_reuse_d + 64 * 64 * 4), 1, &t);
+    CHECK(t && tex_content(t) == far);
+    CHECK(g_gl_error == 0);
+    render_set_target((uintptr_t)g_main, RFMT_RGBA8, (uintptr_t)g_depth, RDEPTH_D24S8, TOP_W, TOP_H);
+    render_frame_end();
+}
 /* #102: the mock's digest of a draw without vertex inputs depends on `first` (gl_VertexID starts there) */
 static void test_mock_first_vertex(void) {
     GLuint save = G.prog;
@@ -4759,6 +4801,7 @@ static int run_suite(void) {
     test_rc2_display_no_fbo();
     test_rc2_rtt_no_tex();
     test_rejected_transfer_seq();
+    test_fill_reused_address();
     test_mock_first_vertex();
     test_rc2_dump_no_fbo();
     test_producer_wiring();
