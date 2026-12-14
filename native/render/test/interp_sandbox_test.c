@@ -3592,7 +3592,7 @@ static void scen_h3d_fresh_binds(int v) {
     H3dStats st0 = h3d_stats();
     if (v == 0) g_inject_fresh_cw_bind = 1;
     if (v == 1) g_inject_fresh_vao_bind = 1;
-    if (v == 2) g_inject_fresh_ab_bind = 1;
+    if (v == 2 || v == 3) g_inject_fresh_ab_bind = 1;
     h3d_call();
     CHECK(!g_inject_fresh_cw_bind && !g_inject_fresh_vao_bind && !g_inject_fresh_ab_bind);   /* the H3D binds were hit */
     g_inject_fresh_cw_bind = g_inject_fresh_vao_bind = g_inject_fresh_ab_bind = 0;
@@ -3600,7 +3600,26 @@ static void scen_h3d_fresh_binds(int v) {
     CHECK(G.vao == rv);
     CHECK(!memcmp(&g_vao[rv], &vao0, offsetof(MVao, alive)));
     CHECK(g_buf[ab].n == abn && (abn ? h_bytes(1, g_buf[ab].b, abn) : 0) == abh);
+    CHECK(G.array_buf == ab);   /* #102: the dropped draw left GL_ARRAY_BUFFER as found (not the model's VBO) */
     (void)mk_glGetError();   /* the rejected bind's error (no capture open) */
+    if (v == 3) {
+        /* #102: the VBO's rejected first bind dropped the draw after the VAO name was made. That name never had a
+           first bind, so the retry must check it like a fresh one: its first bind rejected now writes nothing into
+           render.c's VAO (still bound) */
+        render_frame_end();
+        draw_quad((uintptr_t)g_main, 0, 0, 0);
+        rv = G.vao;
+        vao0 = g_vao[rv];
+        st0 = h3d_stats();
+        g_inject_fresh_vao_bind = 1;
+        h3d_call();
+        CHECK(!g_inject_fresh_vao_bind);
+        g_inject_fresh_vao_bind = 0;
+        CHECK(h3d_stats().dropped - st0.dropped == 1);
+        CHECK(G.vao == rv);
+        CHECK(!memcmp(&g_vao[rv], &vao0, offsetof(MVao, alive)));
+        (void)mk_glGetError();
+    }
     draw_quad((uintptr_t)g_main, 0, 0, 0);
     CHECK(G.vao == rv);   /* not left in VAO 0 / the model's VAO by a stale shadow */
     render_frame_end();
@@ -3611,8 +3630,8 @@ static void scen_h3d_fresh_binds(int v) {
 }
 static void test_rc2_h3d_fresh_binds(void) {
     if (!g_h3d_on) return;
-    DResult r[3];
-    diff_run(scen_h3d_fresh_binds, 3, r);   /* forked: each child's first H3D upload uses fresh names */
+    DResult r[4];
+    diff_run(scen_h3d_fresh_binds, 4, r);   /* forked: each child's first H3D upload uses fresh names */
 }
 
 /* closure re-check #2 (IMPORTANT 6): the canonical fog LUT texture's first bind rejected (the process's first fog
