@@ -789,7 +789,13 @@ static void mk_ReadBuffer(GLenum b) {
     if (f && f < MAXN) g_fbo[f].read_none = b == 0;
 }
 static void mk_DepthRangef(GLfloat n, GLfloat f) { G.dr[0] = n; G.dr[1] = f; }
+static GLuint g_inject_bind_color;   /* #102: the next bind of a framebuffer whose colour is this texture: rejected */
 static void mk_glBindFramebuffer(GLenum t, GLuint f) {
+    if (g_inject_bind_color && f && f < MAXN && g_fbo[f].color == g_inject_bind_color) {
+        g_inject_bind_color = 0;
+        g_gl_error = 0x0502;
+        return;
+    }
     if (g_inject_fresh_fbo_bind >= 0 && f && f < MAXN && !g_fbo[f].bound_once) {
         if (g_inject_fresh_fbo_bind-- == 0) { g_gl_error = 0x0502; return; }
     }
@@ -3719,6 +3725,32 @@ static void test_rc2_display_no_fbo(void) {
     render_display_unregister(g_rc2_disp);
 }
 
+/* #102: with the producer on (run_suite sets ALBW_INTERP=1), a display copy GL rejects does not move the display's
+   write sequence (a frame that wrote nothing would seal, and HASH report the old image COMPLETE), reports nothing
+   copied and keeps its source */
+static void test_rejected_transfer_seq(void) {
+    CHECK(interp_producer_wanted());
+    render_display_register(g_rc2_disp, sizeof g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8);
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8, 0, 0) == 1);
+    uint64_t seq = render_display_write_seq((uintptr_t)g_rc2_disp);
+    CHECK(seq != 0);
+    draw_quad((uintptr_t)g_main, 0, 0, 0);
+    unsigned mt = 0;
+    render_debug_surface_fbo((uintptr_t)g_main, 0, &mt);
+    uint64_t c0 = tex_content(mt);
+    g_inject_blit_err = 1;
+    CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8, 0, 0) == 0);
+    CHECK(g_inject_blit_err == 0);
+    CHECK(render_display_write_seq((uintptr_t)g_rc2_disp) == seq);
+    CHECK(tex_content(mt) == c0);   /* not cleared: nothing was copied out of it */
+    CHECK(render_transfer(g_main, TOP_W, TOP_H, RFMT_RGBA8, g_rc2_disp, TOP_W, TOP_H, RFMT_RGBA8, 0, 0) == 1);
+    CHECK(render_display_write_seq((uintptr_t)g_rc2_disp) > seq);
+    CHECK(g_gl_error == 0);
+    render_frame_end();
+    render_display_unregister(g_rc2_disp);
+}
+
 /* closure re-check #2 (IMPORTANT 5): a render-to-texture surface whose texture could not be made, sampled: no sampler
    parameter is written through texture 0 */
 static void test_rc2_rtt_no_tex(void) {
@@ -4017,6 +4049,7 @@ static void test_perf(void) {
 static GLuint g_scr_fbo[2], g_scr_tex[2];
 static int g_scr_perturb = -1;   /* debug: this screen target changes after its scan-out (a scan-out-stage difference) */
 static int g_scr_unbound = -1;   /* debug: this screen is scanned out with no screen target bound (framebuffer 0) */
+static int g_scr_keep_prev = -1;   /* #102: this screen's target bind is rejected (the previous screen's stays bound) */
 static void prod_corrupt_replay_screen(void) {   /* a wrong B in the presented replay target only */
     GLuint t = render_replay_screen_tex(0);
     if (t && t < MAXN) g_tex[t].sym ^= 0xBADull;
@@ -4035,8 +4068,8 @@ static void prod_present(void) {   /* sdk/gfx.c present_now: scan-out, the scree
             mk_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_scr_tex[s], 0);
         }
         static const float opaque[4] = {0, 0, 0, 1};
-        mk_glBindFramebuffer(GL_FRAMEBUFFER, g_scr_unbound == s ? 0 : g_scr_fbo[s]);
-        if (g_scr_unbound != s) {   /* the mock's draws mix into the old content: start each present from one value */
+        if (g_scr_keep_prev != s) mk_glBindFramebuffer(GL_FRAMEBUFFER, g_scr_unbound == s ? 0 : g_scr_fbo[s]);
+        if (g_scr_unbound != s && g_scr_keep_prev != s) {   /* the mock's draws mix into the old content: start each present from one value */
             GLuint cm = G.cmask;
             int sc = G.cap_scissor;
             G.cmask = 15;
@@ -4314,6 +4347,14 @@ static void producer_wiring_child(void) {
         CHECK(incomplete == 2);
         (void)hf;
     }
+    /* #102: the bottom screen's bind rejected: GL keeps the top target bound, the scan-out draws over it and the
+       readback reads it again - a failed read, never the top target hashed as the bottom screen */
+    interp_producer_stats(&s0);
+    g_scr_keep_prev = 1;
+    prod_frame(1, 1);
+    g_scr_keep_prev = -1;
+    interp_producer_stats(&s1);
+    CHECK(s1.hash_read_failed == s0.hash_read_failed + 1 && s1.hashed == s0.hashed);
     /* a sealed frame never presented (the next bracket opens first): counted, not silently skipped */
     interp_producer_stats(&s0);
     uint32_t un = interp_producer_begin((uintptr_t)g_disp_top);
@@ -4409,6 +4450,24 @@ static void producer_wiring_child(void) {
         remove(lnk);
         remove(tgt);
     }
+    /* #102: the probe replay's own screen target bind rejected. Its clear and scan-out must not land in what is bound
+       then; the replay falls back and the canonical bottom screen target keeps the canonical frame's content. (In
+       this harness the bind error alone already made the old code fall back, and what was bound was a replay
+       twin: a regression check, it does not fail on the old code) */
+    interp_debug_set_producer_modes(1, -1, "");
+    prod_frame(0, 1);   /* the replay screen target exists after this probe */
+    CHECK(render_replay_screen_tex(0) != 0);
+    uint64_t bot0 = g_scr_tex[1] ? tex_content(g_scr_tex[1]) : 0;
+    InterpProducerStats r0, r1;
+    interp_producer_stats(&r0);
+    g_inject_bind_color = render_replay_screen_tex(0);
+    prod_frame(0, 1);
+    CHECK(g_inject_bind_color == 0);   /* the replay's bind was hit */
+    g_inject_bind_color = 0;
+    (void)mk_glGetError();
+    interp_producer_stats(&r1);
+    CHECK(r1.identical == r0.identical);   /* not verified from a frame that was never drawn */
+    CHECK(g_scr_tex[1] && tex_content(g_scr_tex[1]) == bot0);
     interp_debug_set_producer_modes(-1, -1, "");
 }
 /* final verification fixes: each in a fresh child (the producer's verdict counters start clean) */
@@ -4688,6 +4747,7 @@ static int run_suite(void) {
     test_rc2_incomplete_fbo();
     test_rc2_display_no_fbo();
     test_rc2_rtt_no_tex();
+    test_rejected_transfer_seq();
     test_rc2_dump_no_fbo();
     test_producer_wiring();
     test_final_canon_read_fallback();

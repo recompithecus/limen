@@ -2706,11 +2706,18 @@ int render_transfer(const void *src, int sw, int sh, int sfmt, void *dst, int dw
            display's image again next time) */
         bool copied = s->fbo && t->fbo;
         if (copied) {
+            /* while frame interpolation's producer brackets frames (ALBW_INTERP / ALBW_INTERP_HASH) a display copy is
+               confirmed: a copy GL rejected must not move the display's write sequence, or a frame that wrote
+               nothing seals and HASH reports the old image COMPLETE (#102). Not otherwise: a glGetError per
+               transfer can stall drivers with threaded dispatch */
+            bool confirm = d && interp_producer_wanted();
+            if (confirm) (void)gl_err_drain();
             glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->fbo);
             invalidate_fbo();
             rglBlitFramebuffer(0, (int)(sy0f * S), bw * S, (int)(sy1f * S), 0, (int)(dy0f * S), ow * S, (int)(dy1f * S),
                                GL_COLOR_BUFFER_BIT, (ax > 1 || ay > 1) ? GL_LINEAR : GL_NEAREST);
+            if (confirm && gl_err_drain()) copied = false;   /* taken: inside a capture window a failure of the frame */
         }
         /* The colour buffer at 0x1F000080 is shared by the screens: each frame the top screen is
          * drawn into it and copied to its display (twice, one per eye), and every other frame the
@@ -2784,13 +2791,16 @@ void render_block_copy(const void *src, void *dst, uint32_t size) {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->fbo);
             invalidate_fbo();
+            bool confirm = d && interp_producer_wanted();   /* as render_transfer (#102) */
+            if (confirm) (void)gl_err_drain();
             rglBlitFramebuffer(0, 0, s->w * R.scale, sph(s) * R.scale, 0, 0, t->w * R.scale, sph(t) * R.scale,
                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            bool copied = !(confirm && gl_err_drain());
             /* as render_transfer: a rejected copy's error fails the capture at the latest at render_cap_end */
             bind_fbo(R.cur_fbo);
             invalidate_frag_gl();
             R.frag_dirty = true;
-            if (d) { d->valid = true; d->write_seq = ++g_disp_write_seq; }
+            if (d && copied) { d->valid = true; d->write_seq = ++g_disp_write_seq; }
         }
     }
     unlock();
@@ -7142,7 +7152,15 @@ __attribute__((noinline)) int render_replay_scanout(int screen, int w, int h) {
             return 0;
         }
     }
+    /* bound directly and checked (#102): with a rejected bind the clear and draw below would land in whatever is
+       bound - at probe time the canonical bottom screen target, after it was read back. A debug-probe path only */
+    invalidate_fbo();
     bind_fbo(rs->fbo);
+    {
+        GLint cur = 0;
+        glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &cur);
+        if ((GLuint)cur != rs->fbo) { invalidate_fbo(); return 0; }
+    }
     glViewport(0, 0, w, h);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
@@ -7277,6 +7295,8 @@ static int debug_read_fbo(GLuint fbo, int W, int H, uint8_t **px) {
     *px = buf;
     return 1;
 }
+static unsigned g_dbg_screen_fbo;   /* the framebuffer the last successful render_debug_read_screen read */
+unsigned render_debug_screen_fbo(void) { return g_dbg_screen_fbo; }
 int render_debug_read_screen(int which, int screen, uint8_t **px, int *w, int *h) {
     if (!px || !w || !h) return 0;
     *px = NULL;
@@ -7295,7 +7315,7 @@ int render_debug_read_screen(int which, int screen, uint8_t **px, int *w, int *h
         plat_screen_size(screen & 1, &W, &H);
     }
     int ok = fbo > 0 && debug_read_fbo((GLuint)fbo, W, H, px);
-    if (ok) { *w = W; *h = H; }
+    if (ok) { *w = W; *h = H; g_dbg_screen_fbo = (unsigned)fbo; }
     unlock();
     return ok;
 }
