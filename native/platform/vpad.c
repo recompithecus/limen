@@ -113,7 +113,9 @@ static void vpad_layout(int ww, int wh, Layout *l) {
     vp_add_act(side * 0.5f, 0.22f * h, side * 0.45f, 0.08f * h, 0, "MENU", 0, VP_MENU);
     vp_add(w - side * 0.5f, 0.10f * h, side * 0.75f, 0.10f * h, KEY_R, "R", 0);
     vp_px = side * 0.5f, vp_py = 0.55f * h, vp_pr = 0.30f * s;
-    vp_face(w - side * 0.5f, 0.55f * h, 0.13f * s, 0.23f * s);
+    /* the diamond reaches 0.36 s from its centre: kept inside the window where the side bar is narrow
+     * (single-screen, tablets), else A was partly off the right edge (ui_reach_test R4) */
+    vp_face(fminf(w - side * 0.5f, w - 0.36f * s), 0.55f * h, 0.13f * s, 0.23f * s);
     vp_add(side * 0.5f, 0.92f * h, side * 0.6f, 0.08f * h, KEY_SELECT, "SELECT", 0);
     vp_add(w - side * 0.5f, 0.92f * h, side * 0.6f, 0.08f * h, KEY_START, "START", 0);
     /* single-screen mode: SCREEN under R (as MENU is under L), sized like Select / Start. Start no longer

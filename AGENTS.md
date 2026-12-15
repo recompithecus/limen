@@ -48,3 +48,9 @@ Keep these repository-specific rules in mind when modifying native C code, decom
 - `tools/release.sh X.Y.Z` (WSL release checkout `/root/albw-release`, clean `origin/master`) builds with the pinned LLVM (`tools/llvm_version`, which CI also uses), runs the host tests, packages both builds and smoke-tests the shipped AppImage. Any failure stops the release.
 - **The smoke test runs the unmodified shipped files.** `tools/smoke_release.sh` covers the x11, #81 wayland-fallback, #82 steam-overlay and gamescope scenarios under xvfb + llvmpipe. `tools/smoke_release_windows.ps1` runs the zip on the host GPU and refuses while any `ALBW*` process runs. Don't add game-code hooks for them; they use only existing switches (`ALBW_SHOT`, isolation variables).
 - Draft releases only. Tagging, publishing and issue replies wait for Sean's go-ahead.
+
+## 9. UI Changes Keep Every Way In (`docs/testing/UI-BASELINE.md`)
+- **Any change to menus, bindings, on-screen controls, layouts or screen modes** (`native/platform/menu.c`, `input.c`, `vpad.c`, `layout.c`, `platform.c` plat_poll, `native/sdk/menu_control.c`, `item_strip.c`) must keep every key UI part reachable on desktop, Android touch and controller. Removing or moving a way in counts too.
+- Run `bash tools/run_host_tests.sh`: `ui_reach_test` (Android touch reachability over phones, tablets and foldables, every screen mode) and `ui_menu_check.py` (key Esc-menu items, default MENU / SCREEN / Start / Select bindings) must pass. Do not add to `known[]` in `ui_reach_test.c` to make a change pass; a new known gap needs the owner's agreement and a line in UI-BASELINE.md 2.3.
+- Update UI-BASELINE.md section 1 when a way in changes, and add the new key item to `ui_menu_check.py` when a menu item becomes one.
+- Before merging a UI change, do the matching by-hand steps in UI-BASELINE.md section 5 (the Android steps on a phone), and say in the PR which were done.

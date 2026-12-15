@@ -604,6 +604,9 @@ suite_platform_standalone() {
         echo "plat_poll: plat_qol_rec_menu() must follow albw_menu_input() and come before plat_qol_input()" >&2
         return 1
     }
+    # UI baseline (docs/testing/UI-BASELINE.md): key Esc-menu items on desktop and Android, default MENU / SCREEN /
+    # Start / Select bindings on keyboard and controller
+    python3 native/platform/test/ui_menu_check.py || return 1
     # perf metrics: hook placement around the swap, the core and the event pump; smoke summary wait (SPEC 4.3)
     python3 native/platform/test/perf_wiring_check.py || return 1
     # GitHub #102: a layout-editor drag bumps the render configuration generation on every move, not only at mouse-up
@@ -651,6 +654,11 @@ suite_platform_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -Inative/platform -I"$TMP" \
             native/platform/layout.c native/platform/ui_layout.c native/platform/test/vpad_test.c -lm -o "$TMP/vpad_test$m" || return 1
         "$TMP/vpad_test$m" || return 1
+        # UI reachability baseline (docs/testing/UI-BASELINE.md): every key on-screen control reachable by touch
+        # on phones / tablets / foldables, both orientations, every screen mode; known gaps listed in the test
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -Inative/platform \
+            native/platform/layout.c native/platform/ui_layout.c native/platform/test/ui_reach_test.c -lm -o "$TMP/ui_reach_test$m" || return 1
+        "$TMP/ui_reach_test$m" > /dev/null || return 1
         resolve_sdl_cflags "$m"
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror "${SDL_CFLAGS[@]}" \
             native/platform/test/rumble_test.c -lm -o "$TMP/rumble_test$m" || return 1
