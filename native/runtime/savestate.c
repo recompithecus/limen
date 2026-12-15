@@ -344,7 +344,10 @@ static void note(const char *fmt, ...) {
  * memory is written back, the current (freshly booted) blocks pointing into JackAll's texture
  * section are recorded; afterwards, a block at the same place with the same layout, size, sampler
  * and format but another address gets the recorded address back. */
-extern uint32_t g_eft_tex_lo, g_eft_tex_hi __attribute__((weak));
+/* both weak (one attribute after a declarator list covers only the last name: g_eft_tex_lo was strong,
+ * so every &g_eft_tex_lo test was always true) */
+extern uint32_t g_eft_tex_lo __attribute__((weak));
+extern uint32_t g_eft_tex_hi __attribute__((weak));
 typedef struct { uint32_t off, addr, size, samp, fmt; } EftTex;
 static int eft_block_at(const uint32_t *w, size_t i, size_t n) {
     return i >= 11 && i + 3 < n && w[i + 1] == 0x000F0085u && w[i - 1] == 0x000F0084u && w[i - 3] == 0x000F0083u &&
@@ -1049,6 +1052,11 @@ static void do_load(int slot) {
     }
     const void *lsd = ss_get_section(b, TAG('L', 'S', 'I', 'D'), &ln);
     if (!vram || !arena || !h3 || !pool || !flr || !lsd || b->err) FAIL("damaged state");
+    uint8_t *vb; size_t vsz;
+    albw_gfx_vram(&vb, &vsz);
+    /* VRAM is 6 MB in every build that has save states: any other size is a damaged state, refused here
+       (it was copied short or cut down, half this session's VRAM) */
+    if (vn != vsz) FAIL("damaged state (VRAM)");
     if (hn != h3d_ss_state(NULL, 0, 0)) FAIL("damaged state (models)");
     /* the renderer sections' own contents too, while the load can still be refused: their imports run
        after the write-back below, where a bad one could only be fatal (GitHub #119) */
@@ -1078,9 +1086,7 @@ static void do_load(int slot) {
         free(eft[i]);
     }
     if (eft_fixed) fprintf(stderr, "savestate: %d effect texture blocks from an older build repaired\n", eft_fixed);
-    uint8_t *vb; size_t vsz;
-    albw_gfx_vram(&vb, &vsz);
-    memcpy(vb, vram, vn < vsz ? vn : vsz);
+    memcpy(vb, vram, vsz);
     b->rd = rng_at;
     uint32_t eft_lo = &g_eft_tex_lo ? g_eft_tex_lo : 0, eft_hi = &g_eft_tex_hi ? g_eft_tex_hi : 0;
     for (int i = 0; i < g_nranges; i++) { ss_get_u32(b); memcpy(g_ranges[i].p, ss_peek(b, g_ranges[i].n), g_ranges[i].n); }

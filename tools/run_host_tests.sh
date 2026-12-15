@@ -580,6 +580,22 @@ suite_platform_standalone() {
     local m
     local -a SDL_CFLAGS=()
     sed -n '/ALBW_RB_BLOCK_BEGIN/,/ALBW_RB_BLOCK_END/p' native/platform/platform.c > "$TMP/rb_block.inc" || return 1
+    # screenshot folder: mkdir -p without a shell (ALBW_MKDIRS_BLOCK; mkdirs_test below). No system() in the
+    # port's own code: a path with a quote broke it, and the Windows loader only fakes one exact command
+    sed -n '/ALBW_MKDIRS_BLOCK_BEGIN/,/ALBW_MKDIRS_BLOCK_END/p' native/platform/platform.c > "$TMP/mkdirs_block.inc" || return 1
+    grep -q 'static int plat_mkdirs' "$TMP/mkdirs_block.inc" || return 1
+    if grep -rnE '(^|[^_[:alnum:]])(system|popen)[[:space:]]*\(' native --include='*.c' --include='*.cpp' \
+            --exclude-dir=test | grep -vE ':[[:space:]]*(/?\*|//)'; then
+        echo "native/: system() / popen() in the port's code (use plat_mkdirs-style direct calls)" >&2
+        return 1
+    fi
+    # a weak attribute after a declarator list covers only the last name (savestate.c g_eft_tex_lo was strong):
+    # one name per weak extern
+    if grep -rnE '^[[:space:]]*extern[^;(]*,[^;(]*__attribute__\(\(weak' native --include='*.c' --include='*.h' \
+            --include='*.cpp' --exclude-dir=test; then
+        echo "native/: weak extern with several names: the attribute covers only the last one, declare each" >&2
+        return 1
+    fi
     # single-screen SCREEN flip decision (ALBW_SSFLIP_BLOCK: a bottom screen shown by hand goes back in the field)
     sed -n '/ALBW_SSFLIP_BLOCK_BEGIN/,/ALBW_SSFLIP_BLOCK_END/p' native/platform/platform.c > "$TMP/ssflip_block.inc" || return 1
     grep -q 'static int ss_screen_flips' "$TMP/ssflip_block.inc" || return 1
@@ -651,6 +667,9 @@ suite_platform_standalone() {
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -Inative/platform -I"$TMP" \
             native/platform/layout.c native/platform/ui_layout.c native/platform/test/vpad_test.c -lm -o "$TMP/vpad_test$m" || return 1
         "$TMP/vpad_test$m" || return 1
+        clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -I"$TMP" \
+            native/platform/test/mkdirs_test.c -o "$TMP/mkdirs_test$m" || return 1
+        "$TMP/mkdirs_test$m" || return 1
         resolve_sdl_cflags "$m"
         clang -m"$m" -std=gnu11 -O1 -Wall -Wextra -Werror "${SDL_CFLAGS[@]}" \
             native/platform/test/rumble_test.c -lm -o "$TMP/rumble_test$m" || return 1

@@ -27,6 +27,7 @@ __attribute__((weak)) void prof_frame(void) {}
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/stat.h>
 #include <signal.h>
 #ifndef ALBW_WINDOWS
 #include "video_driver.h"   /* plat_init's second SDL_Init: SDL's own environment copy (GitHub #81) */
@@ -2178,6 +2179,26 @@ static void plat_layout_cursor(int which) {
     if (g_layout_cursor[which]) SDL_SetCursor(g_layout_cursor[which]);
 }
 
+/* ALBW_MKDIRS_BLOCK_BEGIN: plat_mkdirs up to ALBW_MKDIRS_BLOCK_END builds on its own (mkdirs_test.c) */
+/* mkdir -p without a shell: every level of dir, then a check that it is a folder. Each mkdir's error is
+ * ignored ("exists" reads differently through the Windows loader); stat decides. Not system("mkdir -p"):
+ * a quote in the path broke it, and the Windows loader had to parse that exact command. 0 = ok. */
+static int plat_mkdirs(const char *dir) {
+    char d[600];
+    if (snprintf(d, sizeof d, "%s", dir) >= (int)sizeof d || !d[0]) return -1;
+    for (char *p = d + 1; *p; p++)
+        if (*p == '/' || *p == '\\') {
+            char c = *p;
+            *p = 0;
+            if (p[-1] != ':') (void)mkdir(d, 0755);   /* not a bare drive ("C:") */
+            *p = c;
+        }
+    (void)mkdir(d, 0755);
+    struct stat st;
+    return stat(d, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : -1;
+}
+/* ALBW_MKDIRS_BLOCK_END */
+
 /* F12: save both screens (the last finished frame) to ~/.local/share/albw-port/screenshots/
  * shot_<time>_top.ppm / _bottom.ppm. Kept out of plat_end_frame (save states record its code).
  * Returns bitmask of saved screens: bit 0 = top, bit 1 = bottom. */
@@ -2186,9 +2207,7 @@ static int __attribute__((noinline)) plat_screenshot_now(void) {
     char dir[600];
     if (xdg && *xdg) snprintf(dir, sizeof dir, "%s/albw-port/screenshots", xdg);
     else snprintf(dir, sizeof dir, "%s/.local/share/albw-port/screenshots", home ? home : ".");
-    char cmd[700];
-    snprintf(cmd, sizeof cmd, "mkdir -p '%s'", dir);
-    if (system(cmd) != 0) return 0;
+    if (plat_mkdirs(dir)) return 0;
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
